@@ -2,7 +2,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 #include <fstream>
-#include "Mundo.h"
+#include "MundoServidor.h"
 #include "glut.h"
 
 #include <stdlib.h>
@@ -12,13 +12,15 @@
 
 #include <fcntl.h>
 #include <unistd.h>
-#include <sys/mman.h>
+
 #include <sys/types.h>
 #include <sys/stat.h>
 
-#define RUTA_MEM "/tmp/mem_tenis"
 
 #define RUTA_FIFO "/tmp/fifo_tenis"
+#define RUTA_FIFO_COORDS "/tmp/fifo_coords"
+#define RUTA_FIFO_TECLAS "/tmp/fifo_teclas"
+
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
 //////////////////////////////////////////////////////////////////////
@@ -31,11 +33,41 @@ CMundo::CMundo()
 CMundo::~CMundo()
 {
 	if (fd_fifo >= 0) close(fd_fifo);
-
-	if (datos != NULL && datos != MAP_FAILED)
-		munmap(datos, sizeof(DatosMemCompartida));
+	if (fd_coords >=0) close(fd_coords);
+	if(fd_teclas >= 0) close (fd_teclas);
+	unlink(RUTA_FIFO_COORDS);
+	unlink(RUTA_FIFO_TECLAS);
 }
 
+void* hilo_comandos(void* d)
+{
+	CMundo* p = (CMundo*)d;
+	p->RecibeComandosJugador();
+	return NULL;
+}
+
+void CMundo::RecibeComandosJugador()
+{
+	while (1)
+	{
+		usleep(10);
+		char cad[100];
+		int n = read(fd_teclas, cad, sizeof(cad));
+		if (n > 0)
+		{
+			unsigned char key;
+			sscanf(cad, "%c", &key);
+			if (key == 's') jugador1.velocidad.y = -4;
+			if (key == 'w') jugador1.velocidad.y = 4;
+			if (key == 'l') jugador2.velocidad.y = -4;
+			if (key == 'o') jugador2.velocidad.y = 4;
+		}
+		else if (n == 0)
+		{
+			break;
+		}
+	}
+}
 void CMundo::InitGL()
 {
 	//Habilitamos las luces, la renderizacion y el color de los materiales
@@ -125,17 +157,8 @@ void CMundo::OnDraw()
 	glutSwapBuffers();
 }
 
-void CMundo::OnTimer(int value)
-{
-	if (datos != NULL && datos != MAP_FAILED)
-	{
-		datos->esfera = esfera;
-		datos->raqueta1 = jugador1;
-		if (datos->accion == 1)
-			OnKeyboardDown('w', 0, 0);
-		else if (datos->accion == -1)
-			OnKeyboardDown('s', 0, 0);
-	}	
+void CMundo::OnTimer(int value){
+	
 	jugador1.Mueve(0.025f);
 	jugador2.Mueve(0.025f);
 	esfera.Mueve(0.025f);
@@ -177,6 +200,17 @@ void CMundo::OnTimer(int value)
 			sprintf(msg, "Jugador 1 marca 1 punto, lleva un total de %d puntos.\n", puntos1);
 			write(fd_fifo, msg, strlen(msg));
 		}
+	}
+	if (fd_coords >= 0)
+	{
+		char cad[200];
+		memset(cad, 0, sizeof(cad));
+		sprintf(cad, "%f %f %f %f %f %f %f %f %f %f %d %d",
+			esfera.centro.x, esfera.centro.y,
+			jugador1.x1, jugador1.y1, jugador1.x2, jugador1.y2,
+			jugador2.x1, jugador2.y1, jugador2.x2, jugador2.y2,
+			puntos1, puntos2);
+		write(fd_coords, cad, sizeof(cad));
 	}
 	if (puntos1 >= 3 || puntos2 >= 3)
 	{
@@ -247,30 +281,18 @@ void CMundo::Init()
 	fd_fifo = open(RUTA_FIFO, O_WRONLY);
 	if (fd_fifo < 0)
 	{
-		perror("Error al abrir la FIFO en tenis (ejecuta logger primero)");
+		perror("Error al abrir la FIFO en servidor (ejecuta logger primero)");
 	}
 
-	// <--- AQUÍ VA EL BLOQUE NUEVO (DENTRO DE Init):
-	int fd_mem = open(RUTA_MEM, O_RDWR | O_CREAT | O_TRUNC, 0666);
-	if (fd_mem == -1)
-	{
-		perror("Error al crear el archivo de memoria compartida");
-		datos = NULL;
-	}
-	else
-	{
-		ftruncate(fd_mem, sizeof(DatosMemCompartida));
-		datos = (DatosMemCompartida*)mmap(NULL, sizeof(DatosMemCompartida), PROT_READ | PROT_WRITE, MAP_SHARED, fd_mem, 0);
-		if (datos == MAP_FAILED)
-		{
-			perror("Error en mmap de Mundo");
-			datos = NULL;
-		}
-		else
-		{
-			datos->accion = 0;
-		}
-		close(fd_mem);
-	}
+	unlink(RUTA_FIFO_COORDS);
+	mkfifo(RUTA_FIFO_COORDS, 0666);
+	unlink(RUTA_FIFO_TECLAS);
+	mkfifo(RUTA_FIFO_TECLAS, 0666);
+
+	printf("Servidor esperando conexion del cliente...\n");
+	fd_coords = open(RUTA_FIFO_COORDS, O_WRONLY);
+	fd_teclas = open(RUTA_FIFO_TECLAS, O_RDONLY);
+
+	pthread_create(&thid1, NULL, hilo_comandos, this);
 } 
 
